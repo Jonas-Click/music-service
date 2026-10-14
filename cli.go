@@ -69,6 +69,18 @@ func runCtl(args []string) {
 		}
 		publishAndConfirm(fmt.Sprintf("play:%d", n), fmt.Sprintf("play -> song %d (%s)", n, songName(n)))
 
+	case "prepare":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: music prepare <song number>")
+			os.Exit(1)
+		}
+		n, err := strconv.Atoi(args[1])
+		if err != nil || !validSong(n) {
+			fmt.Fprintln(os.Stderr, "invalid song number — run `music songs` to list valid numbers")
+			os.Exit(1)
+		}
+		publishAndConfirm(fmt.Sprintf("prepare:%d", n), fmt.Sprintf("prepare -> song %d (%s), uploading", n, songName(n)))
+
 	case "stop":
 		publishAndConfirm("stop", "stop")
 
@@ -147,6 +159,12 @@ func runStatus() {
 		fmt.Printf("song:     %s (%s)\n", fields["song"], fields["name"])
 	}
 	fmt.Printf("volume:   %s%%\n", fields["volume"])
+	if v, _ := strconv.ParseInt(fields[statusStartNanos], 10, 64); v > 0 {
+		fmt.Printf("started:  %s, song %s\n", time.Unix(0, v).Format("15:04:05.000"), fields["song"])
+	}
+	if v, _ := strconv.ParseInt(fields[statusEndNanos], 10, 64); v > 0 {
+		fmt.Printf("ended:    %s, %s\n", time.Unix(0, v).Format("15:04:05.000"), fields[statusEndReason])
+	}
 }
 
 // runEngine handles `music engine [on [vol] | off | ride [vol] | for <dur> [vol]
@@ -634,6 +652,7 @@ Usage:
 
 Commands:
   play <song number>    Play a song
+  prepare <song number> Upload a song to Tunu now, so a later play starts at once
   stop                  Stop playback (also ends an engine demo ride)
   vol <0-100>           Set master volume
   raw <canid-hex> [hex]  Send a raw CAN frame (canid in hex, e.g. 4E9 32 = volume 50%%; default data 01)

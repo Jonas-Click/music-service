@@ -4,13 +4,13 @@ _music_complete() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     # The binary itself, not the alias: aliases aren't expanded in here.
     local bin=/data/music-service/music-service
-    local cmds="play stop vol raw status songs settings engine help"
+    local cmds="play prepare stop vol raw status songs settings engine help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
         return
     fi
     local first="${COMP_WORDS[1]}"
-    if [ "$first" = "play" ] && [ "$COMP_CWORD" -eq 2 ]; then
+    if { [ "$first" = "play" ] || [ "$first" = "prepare" ]; } && [ "$COMP_CWORD" -eq 2 ]; then
         COMPREPLY=($(compgen -W "$("$bin" ctl songs 2>/dev/null | awk '{print $1}')" -- "$cur"))
     elif [ "$first" = "engine" ] && [ "$COMP_CWORD" -eq 2 ]; then
         COMPREPLY=($(compgen -W "on off ride for vol style demo help" -- "$cur"))

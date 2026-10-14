@@ -267,6 +267,9 @@ func engineVehicleState(sink canSink, newState string) (poweredUp bool) {
 	s := engine.s
 	engine.mu.Unlock()
 
+	if wasPowered != isPowered {
+		tunuPowerChanged(isPowered)
+	}
 	engineWriteStatus(s, newState)
 	if rideEnded {
 		// No CAN frame: Tunu is losing power with the lock anyway.

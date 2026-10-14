@@ -262,18 +262,33 @@ func uploadSong(sink canSink, song Song, maxAttempts int) error {
 	if song.Source == "builtin-package" {
 		return nil
 	}
+	up, err := prepareSongUpload(song)
+	if err != nil {
+		return fmt.Errorf("song %d: %w", song.Number, err)
+	}
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
+	residentClear() // the buffers are about to change
+	if up.lead > 0 {
+		log.Printf("upload: song %d: lead-in of %.3fs trimmed", song.Number, up.lead)
+	}
 	for slot, track := range song.Tracks {
-		data, err := songTrackBytes(track)
-		if err != nil {
-			return fmt.Errorf("song %d track %d: %w", song.Number, slot, err)
-		}
-		if err := uploadTrack(sink, song.Number, slot, data, track.Volume, track.Decay, maxAttempts); err != nil {
+		if err := uploadTrack(sink, song.Number, slot, up.tracks[slot], track.Volume, track.Decay, maxAttempts); err != nil {
 			return fmt.Errorf("song %d track %d: %w", song.Number, slot, err)
 		}
 	}
+	residentSet(up.key)
 	return nil
+}
+
+// songOnTunu reports whether exactly this song's content is uploaded to Tunu
+// already. Axel F is always there.
+func songOnTunu(song Song) bool {
+	if song.Source == "builtin-package" {
+		return true
+	}
+	up, err := prepareSongUpload(song)
+	return err == nil && residentIs(up.key)
 }
 
 func uploadTrack(sink canSink, songNumber, trackSlot int, data []byte, volume, decay float64, maxAttempts int) error {
@@ -476,6 +491,29 @@ const (
 	cmdMaxAttempts   = 3 // ~4.5s total — a short retry margin for interactive commands
 )
 
+// confirmPlayingResident is confirmPlaying for a play that skipped the upload
+// because the same content should still be on Tunu. Tunu ignores a play for a
+// song it doesn't hold (e.g. it restarted without a lock), so with no echo the
+// song is uploaded and played again.
+func confirmPlayingResident(sink canSink, song Song) {
+	if waitForEcho(song.Number, cmdRetryInterval) {
+		log.Printf("ctl: play song %d confirmed (no upload needed)", song.Number)
+		return
+	}
+	log.Printf("ctl: song %d not on Tunu after all, uploading", song.Number)
+	residentClear()
+	if err := uploadSong(sink, song, uploadMaxAttempts); err != nil {
+		log.Printf("ctl: play %d upload failed: %v", song.Number, err)
+		return
+	}
+	drainEchoChannel()
+	if err := sendPlay(sink, song.Number); err != nil {
+		log.Printf("ctl: play %d failed: %v", song.Number, err)
+		return
+	}
+	confirmPlaying(sink, song.Number)
+}
+
 // confirmPlaying waits for Tunu's echo to confirm song is actually playing,
 // resending if not. Same race the unlock trigger guards against (a command
 // landing before Tunu is listening, or just getting lost), with a shorter
@@ -483,8 +521,10 @@ const (
 // and it's what keeps the status hash from going stale when a send doesn't
 // land: canReader only updates it from a real echo, so a command with no
 // retry and no echo just leaves the old status sitting there indefinitely.
+//
+// The caller drains echoCh before sending the play frame: draining here, after
+// it, could throw away a fast echo and resend, which restarts the song.
 func confirmPlaying(sink canSink, song int) {
-	drainEchoChannel()
 	for attempt := 1; attempt <= cmdMaxAttempts; attempt++ {
 		if waitForEcho(song, cmdRetryInterval) {
 			log.Printf("ctl: play song %d confirmed (attempt %d/%d)", song, attempt, cmdMaxAttempts)
@@ -537,16 +577,51 @@ func handleCommand(sink canSink, cmdConn *redisConn, payload string) {
 			return
 		}
 		song, _ := songByNumber(n)
+		if songOnTunu(song) {
+			drainEchoChannel()
+			if err := sendPlay(sink, n); err != nil {
+				log.Printf("ctl: play %d failed: %v", n, err)
+				return
+			}
+			log.Printf("ctl: play -> song %d (%s), already on Tunu", n, songName(n))
+			go confirmPlayingResident(sink, song)
+			return
+		}
 		if err := uploadSong(sink, song, uploadMaxAttempts); err != nil {
 			log.Printf("ctl: play %d upload failed: %v", n, err)
 			return
 		}
+		drainEchoChannel()
 		if err := sendPlay(sink, n); err != nil {
 			log.Printf("ctl: play %d failed: %v", n, err)
 			return
 		}
 		log.Printf("ctl: play -> song %d (%s)", n, songName(n))
 		go confirmPlaying(sink, n)
+
+	case "prepare":
+		if len(parts) < 2 {
+			return
+		}
+		n, err := strconv.Atoi(parts[1])
+		if err != nil || !validSong(n) {
+			log.Printf("ctl: prepare: invalid song %q", parts[1])
+			return
+		}
+		song, _ := songByNumber(n)
+		if songOnTunu(song) {
+			log.Printf("ctl: prepare: song %d (%s) is already on Tunu", n, songName(n))
+			return
+		}
+		// In its own goroutine like the unlock melody: an upload takes up to
+		// a few seconds and would stall this subscriber loop.
+		go func() {
+			if err := uploadSong(sink, song, uploadMaxAttempts); err != nil {
+				log.Printf("ctl: prepare %d upload failed: %v", n, err)
+				return
+			}
+			log.Printf("ctl: prepare: song %d (%s) uploaded, ready to play", n, songName(n))
+		}()
 
 	case "stop":
 		if err := sendStop(sink); err != nil {
@@ -617,6 +692,7 @@ func parseHexBytes(s string) ([]byte, error) {
 }
 
 func sendPlay(sink canSink, song int) error {
+	playSyncArm()
 	id, data := playFrame(song)
 	return sink.send(id, data)
 }
@@ -692,6 +768,7 @@ func canReader(sink canSink) {
 		default:
 		}
 		id, data, err := sink.recv()
+		at := time.Now() // as early as possible: start_nanos is taken from it
 		if err != nil {
 			if err == errNoRx {
 				log.Printf("status: %s has no receive path — status hash will not update", sink.describe())
@@ -747,6 +824,7 @@ func canReader(sink canSink) {
 		case echoCh <- echoEvent{playing: playing, song: song, volume: volume}:
 		default:
 		}
+		ev := playSyncReply(data)
 
 		fields := map[string]string{
 			"playing": strconv.FormatBool(playing),
@@ -760,5 +838,8 @@ func canReader(sink canSink) {
 				log.Printf("status: hset %s failed: %v", k, err)
 			}
 		}
+		// After the fields above, so a reader woken by music:status sees
+		// playing/song already updated.
+		publishPlayEvent(cmdConn, ev, at)
 	}
 }

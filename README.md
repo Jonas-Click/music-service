@@ -205,16 +205,25 @@ if you haven't changed its file. What was added is in the service log
 The `music` CLI never touches CAN itself — it publishes commands on the Redis
 channel `music`, and the service executes them:
 
-- `play:<song number>`, `stop`, `vol:<0-100>`
+- `play:<song number>`, `prepare:<song number>`, `stop`, `vol:<0-100>`
 - `raw:<canid-hex>:<hexbytes>` (send an arbitrary frame)
 - `settings:<key>:<value>`
 - `engine:on[:vol]`, `engine:off`, `engine:ride[:vol]`,
   `engine:for:<seconds>[:vol]`, `engine:vol:<0-100>`, `engine:demo[:vol]`,
   `engine:style:<name>`
 
-Songs are not stored on the controller. Before every play, the service uploads
+Songs are not stored on the controller. Before a play, the service uploads
 the song's MIDI bytes over CAN, then sends the play command. The controller
-keeps only the current song, in two fixed buffers (melody and bass). Axel F is
+keeps only the current song, in two fixed buffers (melody and bass), until
+the scooter is locked; a play of exactly the same content skips the upload,
+and `music prepare <n>` uploads ahead of time so a later play starts at once.
+If the controller doesn't confirm such a play (it lost the song), the service
+uploads and plays again.
+
+All tracks of a song share one time zero: before uploading, the common
+lead-in is cut, up to the earliest note-on with velocity > 0 across the
+tracks (in seconds, with each file's own tempo map). Earlier events move to
+time 0 in their order. A song without a lead-in is uploaded unchanged. Axel F is
 the one exception: the controller can play it from a package that `vesc_tool`
 itself provides, so it's never uploaded. To list it, add
 `{"number": 1, "name": "Axel F", "source": "builtin-package"}` to `songs.json`.
@@ -250,7 +259,7 @@ Replies from the controller:
 
 | ID | Payload |
 |---|---|
-| `0x7E6` | playing (0/1), current song, volume % |
+| `0x7E6` | playing (0/1), current song, volume %, start counter, end reason (0 none, 1 stopped, 2 finished) |
 | `0x7E7` | song, track, result (0 OK, 1 checksum, 2 length, 3 rejected) |
 | `0x7ED` | engine sound on (0/1), volume %, demo playing (0/1), style |
 
@@ -265,7 +274,20 @@ Current playback state is kept in the `music` hash (`playing`, `song`, `name`,
 `engine_until`, `engine_volume_set`, `engine_style_set`, `engine_sounding`)
 and the controller's confirmation (`engine_on`, `engine_volume`,
 `engine_style`, `engine_demo`, `engine_updated`).
-The engine sound follows the `vehicle` hash's `state` field. The unlock trigger watches the `vehicle` hash: by
+The engine sound follows the `vehicle` hash's `state` field.
+
+Song starts and ends are published for other services (e.g. a light show in
+time with the music). On a start, `start_seq` (the controller's start
+counter), `song` and then `start_nanos` (unix ns when the controller's reply
+arrived, a few ms after the first note) are written, and `start_nanos` is
+published on the `music:status` channel. On an end, `end_nanos` and then
+`end_reason` (`stopped` or `finished`) are written, and `end_reason` is
+published. A reply counts as a start if its start counter changed, or if it
+is the first playing reply after a play frame; volume replies never do. An
+`app.lisp` with the older 3-byte reply gives starts (without `start_seq`)
+and no ends.
+
+The unlock trigger watches the `vehicle` hash: by
 default it fires when `state` changes from `stand-by` to `parked`. Ending a
 ride also leads to `parked`, which is why the previous value is checked too.
 All three are configurable (`unlock.trigger_field`, `unlock.trigger_value`,
@@ -351,6 +373,8 @@ Releases are built by CI when a version tag is pushed.
 | `can_linux.go` / `can_dev.go` / `can_other.go` | SocketCAN, development sinks, non-Linux stub |
 | `redis.go` | command execution, uploads, unlock trigger, status |
 | `engine.go` | engine-sound modes, kickstand and unlock handling, demo |
+| `playsync.go` | song start/end events (`music:status`), what is uploaded to Tunu |
+| `midi.go` | MIDI parsing and lead-in trimming for uploads |
 | `resp.go` | minimal Redis client |
 | `cli.go` | the `music` command |
 

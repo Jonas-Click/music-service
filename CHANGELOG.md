@@ -18,6 +18,16 @@
 - Engine start and stop sounds at kickstand up and down, revving at a
   standstill with the brake pressed, and five styles: `music engine style
   v8|moped|sport|vtwin|electric` (saved in config.json).
+- Song start and end events for other services: `start_nanos`, `start_seq`,
+  `end_nanos`, `end_reason` in the `music` hash, published on `music:status`.
+  Needs an `app.lisp` with the 5-byte Music_Status (`0x7E6`); with the older
+  one only starts are reported.
+- All tracks of a song share one time zero: the common lead-in is trimmed at
+  upload, so a bass line that starts later stays in time with the melody.
+- `music prepare <n>` uploads a song ahead of time; a play of the same content
+  then skips the upload. `music status` shows the last start and end.
+- Fixed: a fast reply from Tunu could be discarded and the play resent, which
+  restarted the song.
 - Updates keep your own songs: new built-in songs get the next free number
   after your highest one, removed built-in songs stay removed, and improved
   built-in songs only replace files you haven't changed
