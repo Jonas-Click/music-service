@@ -42,22 +42,22 @@ func TestNoLeadInIsUnchanged(t *testing.T) {
 }
 
 func TestCommonLeadInKeepsTracksAligned(t *testing.T) {
-	// 100 tpb, default tempo: 1 tick = 5 ms. Melody first note at 60 ticks
-	// (0.3 s), bass at 200 ticks (1.0 s).
+	// 100 tpb, Tunu's default tempo (400000): 1 tick = 4 ms. Melody first
+	// note at 60 ticks (0.24 s), bass at 200 ticks (0.8 s).
 	mel := smf(100, 60, 0x90, 60, 100, 40, 0x80, 60, 0)
 	bass := smf(100, 0x81, 0x48, 0x90, 40, 100, 40, 0x80, 40, 0) // 200 = 0x81 0x48
 	out, lead, err := trimLeadIn([][]byte{mel, bass})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(lead-0.3) > 1e-9 {
-		t.Fatalf("lead %v, want 0.3", lead)
+	if math.Abs(lead-0.24) > 1e-9 {
+		t.Fatalf("lead %v, want 0.24", lead)
 	}
 	if got := firstNoteTick(t, out[0]); got != 0 {
 		t.Fatalf("melody first note at %d, want 0", got)
 	}
 	if got := firstNoteTick(t, out[1]); got != 140 {
-		t.Fatalf("bass first note at %d, want 140 (still 0.7 s after the melody)", got)
+		t.Fatalf("bass first note at %d, want 140 (still 0.56 s after the melody)", got)
 	}
 }
 
@@ -92,7 +92,7 @@ func TestRunningStatusAndVelocityZero(t *testing.T) {
 	// note is at 50 ticks. Running status throughout.
 	data := smf(100, 20, 0x90, 60, 0, 30, 62, 100, 10, 62, 0)
 	out, lead, err := trimLeadIn([][]byte{data})
-	if err != nil || math.Abs(lead-0.25) > 1e-9 {
+	if err != nil || math.Abs(lead-0.2) > 1e-9 {
 		t.Fatalf("lead %v err %v", lead, err)
 	}
 	if got := firstNoteTick(t, out[0]); got != 0 {

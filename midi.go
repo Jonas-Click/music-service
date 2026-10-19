@@ -26,7 +26,10 @@ import (
 	"math"
 )
 
-const defaultTempo = 500000 // µs per quarter note until the first tempo meta
+// defaultTempo is the tempo until a file's first tempo meta, in µs per quarter
+// note. Not the SMF default of 500000: Tunu's play-midi-track starts at
+// 400000, and the trim has to measure time the way Tunu plays it.
+const defaultTempo = 400000
 
 type midiEvent struct {
 	tick   int
